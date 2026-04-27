@@ -21,11 +21,20 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   CalendarDays,
+  CheckCircle2,
   Clock3,
+  Download,
+  Edit3,
+  Eye,
+  EyeOff,
   Gauge,
+  Plus,
+  QrCode,
   RadioTower,
   RefreshCcw,
   ShieldCheck,
+  Trash2,
+  UserRound,
   Wifi,
 } from 'lucide-react';
 
@@ -52,6 +61,22 @@ interface ClientStats {
   download: number;
   upload: number;
   total: number;
+}
+
+interface WireGuardUser {
+  id: string;
+  name: string;
+  enabled: boolean;
+  address: string;
+  publicKey: string;
+  createdAt: string | null;
+  updatedAt: string | null;
+  expiredAt: string | null;
+  latestHandshakeAt: string | null;
+  transferRx: number | null;
+  transferTx: number | null;
+  endpoint: string | null;
+  downloadableConfig: boolean;
 }
 
 type AnalysisMode = 'last24' | 'day' | 'range';
@@ -143,6 +168,27 @@ function formatDateLabel(value: string) {
     year: 'numeric',
     timeZone: 'UTC',
   });
+}
+
+function formatDateTime(value: string | null) {
+  if (!value) {
+    return 'Never';
+  }
+
+  return new Date(value).toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function formatDateInput(value: string | null) {
+  if (!value) {
+    return '';
+  }
+
+  return new Date(value).toISOString().slice(0, 10);
 }
 
 export default function Dashboard() {
@@ -471,9 +517,10 @@ export default function Dashboard() {
 
         <Tabs value={activeView} onValueChange={setActiveView} className="mt-6 space-y-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <TabsList className="grid w-full grid-cols-2 sm:w-[260px]">
+            <TabsList className="grid w-full grid-cols-3 sm:w-[390px]">
               <TabsTrigger value="timeline">Timeline</TabsTrigger>
               <TabsTrigger value="clients">Clients</TabsTrigger>
+              <TabsTrigger value="users">Users</TabsTrigger>
             </TabsList>
             <p className="text-sm text-stone-500 dark:text-stone-400">
               Auto-refreshes every minute · {analysisLabel}
@@ -763,6 +810,10 @@ export default function Dashboard() {
               </Card>
             </div>
           </TabsContent>
+
+          <TabsContent value="users" className="space-y-4">
+            <UsersPanel />
+          </TabsContent>
         </Tabs>
       </div>
     </main>
@@ -826,6 +877,557 @@ function EmptyPanel({ compact = false }: { compact?: boolean }) {
       className={`flex ${compact ? 'h-36' : 'h-[420px]'} items-center justify-center rounded-md border border-dashed border-stone-200 px-4 text-center text-sm text-stone-500 dark:border-white/10 dark:text-stone-400`}
     >
       No bandwidth samples are available for this view.
+    </div>
+  );
+}
+
+function UsersPanel() {
+  const [users, setUsers] = useState<WireGuardUser[]>([]);
+  const [loadingUsers, setLoadingUsers] = useState(true);
+  const [usersConfigured, setUsersConfigured] = useState(true);
+  const [usersError, setUsersError] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [editingUser, setEditingUser] = useState<WireGuardUser | null>(null);
+  const [deletingUser, setDeletingUser] = useState<WireGuardUser | null>(null);
+  const [visibleQrUserId, setVisibleQrUserId] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [createForm, setCreateForm] = useState({ name: '', expiredDate: '' });
+  const [editForm, setEditForm] = useState({
+    name: '',
+    address: '',
+    expireDate: '',
+    enabled: true,
+  });
+
+  useEffect(() => {
+    fetchUsers();
+  }, []);
+
+  const fetchUsers = async () => {
+    try {
+      setLoadingUsers(true);
+      setUsersError(null);
+      const response = await fetch('/api/users', { cache: 'no-store' });
+      const body = await response.json();
+
+      if (!response.ok) {
+        setUsersConfigured(body.configured !== false);
+        setUsersError(body.message ?? 'Unable to load WireGuard users.');
+        setUsers([]);
+        return;
+      }
+
+      setUsersConfigured(true);
+      setUsers(body.users ?? []);
+    } catch (error) {
+      console.error('Failed to load WireGuard users:', error);
+      setUsersError('Unable to load WireGuard users.');
+    } finally {
+      setLoadingUsers(false);
+    }
+  };
+
+  const runUserAction = async (
+    actionId: string,
+    action: () => Promise<Response>,
+    onSuccess?: () => void,
+  ) => {
+    try {
+      setBusyAction(actionId);
+      setUsersError(null);
+      const response = await action();
+
+      if (!response.ok) {
+        let message = 'WireGuard user action failed.';
+        try {
+          const body = await response.json();
+          message = body.message ?? message;
+        } catch {
+          // Keep generic message for non-JSON errors.
+        }
+        setUsersError(message);
+        return;
+      }
+
+      onSuccess?.();
+      await fetchUsers();
+    } catch (error) {
+      console.error('WireGuard user action failed:', error);
+      setUsersError('WireGuard user action failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const openEdit = (user: WireGuardUser) => {
+    setEditingUser(user);
+    setEditForm({
+      name: user.name,
+      address: user.address,
+      expireDate: formatDateInput(user.expiredAt),
+      enabled: user.enabled,
+    });
+  };
+
+  const createUser = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+
+    await runUserAction(
+      'create',
+      () =>
+        fetch('/api/users', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: createForm.name,
+            expiredDate: createForm.expiredDate || null,
+          }),
+        }),
+      () => {
+        setCreateOpen(false);
+        setCreateForm({ name: '', expiredDate: '' });
+      },
+    );
+  };
+
+  const updateCurrentUser = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!editingUser) return;
+
+    await runUserAction(
+      `edit-${editingUser.id}`,
+      () =>
+        fetch(`/api/users/${editingUser.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: editForm.name,
+            address: editForm.address,
+            expireDate: editForm.expireDate || null,
+            enabled: editForm.enabled,
+          }),
+        }),
+      () => setEditingUser(null),
+    );
+  };
+
+  const deleteCurrentUser = async () => {
+    if (!deletingUser) return;
+
+    await runUserAction(
+      `delete-${deletingUser.id}`,
+      () => fetch(`/api/users/${deletingUser.id}`, { method: 'DELETE' }),
+      () => {
+        if (visibleQrUserId === deletingUser.id) {
+          setVisibleQrUserId(null);
+        }
+        setDeletingUser(null);
+      },
+    );
+  };
+
+  const toggleUserEnabled = async (user: WireGuardUser) => {
+    await runUserAction(`toggle-${user.id}`, () =>
+      fetch(`/api/users/${user.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: !user.enabled }),
+      }),
+    );
+  };
+
+  return (
+    <>
+      <Card className="border-stone-200 bg-white shadow-sm dark:border-white/10 dark:bg-white/[0.04]">
+        <CardHeader className="gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <CardTitle className="flex items-center gap-2 text-lg">
+              <UserRound className="h-5 w-5 text-cyan-700 dark:text-cyan-300" />
+              WireGuard Users
+            </CardTitle>
+            <CardDescription>
+              Create, edit, disable, delete, and provision VPN peers from wg-easy.
+            </CardDescription>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={fetchUsers}
+              className="inline-flex h-10 items-center gap-2 rounded-md border border-stone-200 bg-white px-3 text-sm font-medium text-stone-700 shadow-sm transition hover:bg-stone-100 dark:border-white/10 dark:bg-white/5 dark:text-stone-100 dark:hover:bg-white/10"
+            >
+              <RefreshCcw className={`h-4 w-4 ${loadingUsers ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreateOpen(true)}
+              disabled={!usersConfigured}
+              className="inline-flex h-10 items-center gap-2 rounded-md bg-cyan-950 px-3 text-sm font-medium text-white shadow-sm transition hover:bg-cyan-900 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-cyan-300 dark:text-cyan-950 dark:hover:bg-cyan-200"
+            >
+              <Plus className="h-4 w-4" />
+              New user
+            </button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {usersError ? (
+            <div className="mb-4 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
+              {usersError}
+            </div>
+          ) : null}
+
+          {loadingUsers ? (
+            <LoadingPanel />
+          ) : users.length ? (
+            <div className="overflow-hidden rounded-md border border-stone-200 dark:border-white/10">
+              <div className="overflow-x-auto">
+                <table className="min-w-full divide-y divide-stone-200 text-sm dark:divide-white/10">
+                  <thead className="bg-stone-50 text-left text-xs uppercase text-stone-500 dark:bg-white/[0.04] dark:text-stone-400">
+                    <tr>
+                      <th className="px-4 py-3 font-medium">User</th>
+                      <th className="px-4 py-3 font-medium">Address</th>
+                      <th className="px-4 py-3 font-medium">Status</th>
+                      <th className="px-4 py-3 font-medium">Expiry</th>
+                      <th className="px-4 py-3 font-medium">Handshake</th>
+                      <th className="px-4 py-3 font-medium">Transfer</th>
+                      <th className="px-4 py-3 text-right font-medium">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-200 dark:divide-white/10">
+                    {users.map((user) => (
+                      <tr key={user.id} className="align-top">
+                        <td className="px-4 py-4">
+                          <p className="font-medium text-stone-950 dark:text-stone-50">{user.name}</p>
+                          <p className="mt-1 max-w-[220px] truncate font-mono text-xs text-stone-500 dark:text-stone-400">
+                            {user.publicKey}
+                          </p>
+                        </td>
+                        <td className="px-4 py-4 font-mono text-sm">{user.address}</td>
+                        <td className="px-4 py-4">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium ${
+                              user.enabled
+                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300'
+                                : 'bg-stone-100 text-stone-600 dark:bg-white/10 dark:text-stone-300'
+                            }`}
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            {user.enabled ? 'Enabled' : 'Disabled'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-4 text-stone-600 dark:text-stone-300">
+                          {user.expiredAt ? formatDateTime(user.expiredAt) : 'No expiry'}
+                        </td>
+                        <td className="px-4 py-4 text-stone-600 dark:text-stone-300">
+                          {formatDateTime(user.latestHandshakeAt)}
+                        </td>
+                        <td className="px-4 py-4 text-stone-600 dark:text-stone-300">
+                          Down {formatBandwidth((user.transferRx ?? 0) / 1024 / 1024)}
+                          <br />
+                          Up {formatBandwidth((user.transferTx ?? 0) / 1024 / 1024)}
+                        </td>
+                        <td className="px-4 py-4">
+                          <div className="flex flex-wrap justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setVisibleQrUserId(visibleQrUserId === user.id ? null : user.id)
+                              }
+                              disabled={!user.downloadableConfig}
+                              className="inline-flex h-9 items-center gap-2 rounded-md border border-stone-200 bg-white px-3 text-xs font-medium text-stone-700 shadow-sm transition hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/10 dark:bg-white/5 dark:text-stone-100 dark:hover:bg-white/10"
+                              title={
+                                user.downloadableConfig
+                                  ? 'Show WireGuard QR code'
+                                  : 'Configuration is not downloadable for this peer'
+                              }
+                            >
+                              {visibleQrUserId === user.id ? (
+                                <EyeOff className="h-3.5 w-3.5" />
+                              ) : (
+                                <QrCode className="h-3.5 w-3.5" />
+                              )}
+                              {visibleQrUserId === user.id ? 'Hide QR' : 'Show QR'}
+                            </button>
+                            {user.downloadableConfig ? (
+                              <a
+                                href={`/api/users/${user.id}/configuration`}
+                                className="inline-flex h-9 items-center gap-2 rounded-md border border-stone-200 bg-white px-3 text-xs font-medium text-stone-700 shadow-sm transition hover:bg-stone-100 dark:border-white/10 dark:bg-white/5 dark:text-stone-100 dark:hover:bg-white/10"
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                                Config
+                              </a>
+                            ) : (
+                              <span className="inline-flex h-9 items-center gap-2 rounded-md border border-stone-200 bg-stone-50 px-3 text-xs font-medium text-stone-400 dark:border-white/10 dark:bg-white/5">
+                                <Download className="h-3.5 w-3.5" />
+                                No config
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openEdit(user)}
+                              className="inline-flex h-9 items-center gap-2 rounded-md border border-stone-200 bg-white px-3 text-xs font-medium text-stone-700 shadow-sm transition hover:bg-stone-100 dark:border-white/10 dark:bg-white/5 dark:text-stone-100 dark:hover:bg-white/10"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => toggleUserEnabled(user)}
+                              disabled={busyAction === `toggle-${user.id}`}
+                              className="inline-flex h-9 items-center rounded-md border border-stone-200 bg-white px-3 text-xs font-medium text-stone-700 shadow-sm transition hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/10 dark:bg-white/5 dark:text-stone-100 dark:hover:bg-white/10"
+                            >
+                              {user.enabled ? 'Disable' : 'Enable'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeletingUser(user)}
+                              className="inline-flex h-9 items-center gap-2 rounded-md border border-red-200 bg-white px-3 text-xs font-medium text-red-700 shadow-sm transition hover:bg-red-50 dark:border-red-500/30 dark:bg-white/5 dark:text-red-300 dark:hover:bg-red-500/10"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Delete
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {visibleQrUserId ? (
+                <div className="border-t border-stone-200 bg-stone-50 p-4 dark:border-white/10 dark:bg-white/[0.03]">
+                  <div className="flex flex-col gap-4 md:flex-row md:items-start">
+                    <div className="rounded-md border border-stone-200 bg-white p-3 dark:border-white/10 dark:bg-white">
+                      <img
+                        src={`/api/users/${visibleQrUserId}/qrcode.svg`}
+                        alt="WireGuard configuration QR code"
+                        className="h-64 w-64"
+                      />
+                    </div>
+                    <div>
+                      <p className="font-medium">Sensitive VPN credential</p>
+                      <p className="mt-1 max-w-xl text-sm text-stone-500 dark:text-stone-400">
+                        This QR code contains the full WireGuard client configuration. Hide it
+                        before sharing your screen or leaving the dashboard open.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setVisibleQrUserId(null)}
+                        className="mt-4 inline-flex h-9 items-center gap-2 rounded-md border border-stone-200 bg-white px-3 text-sm font-medium text-stone-700 shadow-sm transition hover:bg-stone-100 dark:border-white/10 dark:bg-white/5 dark:text-stone-100 dark:hover:bg-white/10"
+                      >
+                        <Eye className="h-4 w-4" />
+                        Hide QR
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : usersConfigured ? (
+            <EmptyPanel compact />
+          ) : (
+            <div className="rounded-md border border-dashed border-stone-200 px-4 py-10 text-center text-sm text-stone-500 dark:border-white/10 dark:text-stone-400">
+              Set `WG_EASY_API_URL` and `WG_EASY_API_PASSWORD` to enable user management.
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {createOpen ? (
+        <UserModal title="Create user" onClose={() => setCreateOpen(false)}>
+          <form onSubmit={createUser} className="space-y-4">
+            <UserTextInput
+              label="Name"
+              value={createForm.name}
+              onChange={(value) => setCreateForm((current) => ({ ...current, name: value }))}
+              required
+            />
+            <UserDateInput
+              label="Expiry date"
+              value={createForm.expiredDate}
+              onChange={(value) => setCreateForm((current) => ({ ...current, expiredDate: value }))}
+            />
+            <ModalActions
+              submitting={busyAction === 'create'}
+              submitLabel="Create user"
+              onCancel={() => setCreateOpen(false)}
+            />
+          </form>
+        </UserModal>
+      ) : null}
+
+      {editingUser ? (
+        <UserModal title={`Edit ${editingUser.name}`} onClose={() => setEditingUser(null)}>
+          <form onSubmit={updateCurrentUser} className="space-y-4">
+            <UserTextInput
+              label="Name"
+              value={editForm.name}
+              onChange={(value) => setEditForm((current) => ({ ...current, name: value }))}
+              required
+            />
+            <UserTextInput
+              label="Address"
+              value={editForm.address}
+              onChange={(value) => setEditForm((current) => ({ ...current, address: value }))}
+              required
+            />
+            <UserDateInput
+              label="Expiry date"
+              value={editForm.expireDate}
+              onChange={(value) => setEditForm((current) => ({ ...current, expireDate: value }))}
+            />
+            <label className="flex items-center justify-between rounded-md border border-stone-200 px-3 py-2 text-sm dark:border-white/10">
+              <span className="font-medium">Enabled</span>
+              <input
+                type="checkbox"
+                checked={editForm.enabled}
+                onChange={(event) =>
+                  setEditForm((current) => ({ ...current, enabled: event.target.checked }))
+                }
+                className="h-4 w-4"
+              />
+            </label>
+            <ModalActions
+              submitting={busyAction === `edit-${editingUser.id}`}
+              submitLabel="Save changes"
+              onCancel={() => setEditingUser(null)}
+            />
+          </form>
+        </UserModal>
+      ) : null}
+
+      {deletingUser ? (
+        <UserModal title="Delete user" onClose={() => setDeletingUser(null)}>
+          <div className="space-y-4">
+            <p className="text-sm text-stone-600 dark:text-stone-300">
+              Delete <span className="font-semibold">{deletingUser.name}</span>? This removes the
+              peer from WireGuard and its existing configuration will stop working.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeletingUser(null)}
+                className="inline-flex h-10 items-center rounded-md border border-stone-200 bg-white px-4 text-sm font-medium text-stone-700 shadow-sm transition hover:bg-stone-100 dark:border-white/10 dark:bg-white/5 dark:text-stone-100 dark:hover:bg-white/10"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={deleteCurrentUser}
+                disabled={busyAction === `delete-${deletingUser.id}`}
+                className="inline-flex h-10 items-center gap-2 rounded-md bg-red-700 px-4 text-sm font-medium text-white shadow-sm transition hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Trash2 className="h-4 w-4" />
+                Delete {deletingUser.name}
+              </button>
+            </div>
+          </div>
+        </UserModal>
+      ) : null}
+    </>
+  );
+}
+
+function UserModal({
+  title,
+  children,
+  onClose,
+}: {
+  title: string;
+  children: React.ReactNode;
+  onClose: () => void;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-4">
+      <div className="w-full max-w-md rounded-md border border-stone-200 bg-white p-5 shadow-xl dark:border-white/10 dark:bg-neutral-950">
+        <div className="mb-4 flex items-center justify-between gap-4">
+          <h2 className="text-lg font-semibold">{title}</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-md px-2 py-1 text-sm text-stone-500 transition hover:bg-stone-100 dark:text-stone-300 dark:hover:bg-white/10"
+          >
+            Close
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function UserTextInput({
+  label,
+  value,
+  onChange,
+  required = false,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  required?: boolean;
+}) {
+  return (
+    <label className="block text-sm font-medium text-stone-700 dark:text-stone-200">
+      {label}
+      <input
+        type="text"
+        value={value}
+        required={required}
+        onChange={(event) => onChange(event.target.value)}
+        className="mt-1 h-10 w-full rounded-md border border-stone-200 bg-white px-3 text-sm text-stone-900 shadow-sm dark:border-white/10 dark:bg-neutral-900 dark:text-stone-50"
+      />
+    </label>
+  );
+}
+
+function UserDateInput({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="block text-sm font-medium text-stone-700 dark:text-stone-200">
+      {label}
+      <input
+        type="date"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="mt-1 h-10 w-full rounded-md border border-stone-200 bg-white px-3 text-sm text-stone-900 shadow-sm dark:border-white/10 dark:bg-neutral-900 dark:text-stone-50"
+      />
+    </label>
+  );
+}
+
+function ModalActions({
+  submitting,
+  submitLabel,
+  onCancel,
+}: {
+  submitting: boolean;
+  submitLabel: string;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="flex justify-end gap-2">
+      <button
+        type="button"
+        onClick={onCancel}
+        className="inline-flex h-10 items-center rounded-md border border-stone-200 bg-white px-4 text-sm font-medium text-stone-700 shadow-sm transition hover:bg-stone-100 dark:border-white/10 dark:bg-white/5 dark:text-stone-100 dark:hover:bg-white/10"
+      >
+        Cancel
+      </button>
+      <button
+        type="submit"
+        disabled={submitting}
+        className="inline-flex h-10 items-center rounded-md bg-cyan-950 px-4 text-sm font-medium text-white shadow-sm transition hover:bg-cyan-900 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-cyan-300 dark:text-cyan-950 dark:hover:bg-cyan-200"
+      >
+        {submitting ? 'Saving...' : submitLabel}
+      </button>
     </div>
   );
 }
